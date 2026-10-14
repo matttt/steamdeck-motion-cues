@@ -12,13 +12,7 @@ import {
 import {definePlugin} from "@decky/api"
 import {FC, useEffect, useState} from "react"
 import {FaBraille, FaCog} from "react-icons/fa"
-import {defaultSettings, hexToHsl, hslaToHex, MotionCueSettings, PluginAPI, pluginAPI} from "./motionCues"
-
-declare global {
-    interface Window {
-        NotificationStore: any
-    }
-}
+import {defaultSettings, hexToHsl, hslaToHex, isGameRunning, MotionCueSettings, PluginAPI, pluginAPI} from "./motionCues"
 
 // Mirrors the toggle state so the background loop can read it without React.
 let motionCuesEnabled = false
@@ -30,6 +24,7 @@ const GEAR_KEY = "__gear__"
 const Content: FC<{serverAPI: PluginAPI}> = ({serverAPI}) => {
     const [settings, setSettings] = useState<MotionCueSettings>({...defaultSettings})
     const [hovered, setHovered] = useState<string | null>(null)
+    const [gameRunning, setGameRunning] = useState(isGameRunning)
 
     const apply = (next: MotionCueSettings) => {
         setSettings(next)
@@ -46,9 +41,16 @@ const Content: FC<{serverAPI: PluginAPI}> = ({serverAPI}) => {
 
     useEffect(() => {
         reloadSettings()
+        const timer = setInterval(() => setGameRunning(isGameRunning()), 100)
+        return () => clearInterval(timer)
     }, [])
 
     const saveSettings = async (patch: Partial<MotionCueSettings>) => {
+        // Recheck at the moment of enabling in case the game closed since the last poll.
+        if (patch.enabled === true && !isGameRunning()) {
+            setGameRunning(false)
+            return
+        }
         apply({...settings, ...patch})
 
         const result = await serverAPI.callPluginMethod<{settings: Partial<MotionCueSettings>}, MotionCueSettings>(
@@ -103,12 +105,21 @@ const Content: FC<{serverAPI: PluginAPI}> = ({serverAPI}) => {
         <PanelSection title="Motion Cue Dots">
             <PanelSectionRow>
                 <ToggleField
-                    checked={settings.enabled}
+                    checked={gameRunning && settings.enabled}
+                    disabled={!gameRunning}
                     label="Enable"
-                    description="For best results, enable after launching a game"
+                    description="Draw motion cue dots over the current game"
                     onChange={(checked) => saveSettings({enabled: checked})}
                 />
             </PanelSectionRow>
+
+            {!gameRunning && (
+                <PanelSectionRow>
+                    <div role="status" style={{color: "#ffc83d", fontSize: "0.9em"}}>
+                        Please launch a game before enabling the motion cues
+                    </div>
+                </PanelSectionRow>
+            )}
 
             <PanelSectionRow>
                 <ToggleField
@@ -242,7 +253,7 @@ export default definePlugin(() => {
 
     let shown = false
     const timer = setInterval(() => {
-        const isInGame = window.NotificationStore?.BIsUserInGame?.() ?? false
+        const isInGame = isGameRunning()
         const shouldShow = motionCuesEnabled && isInGame
         if (shouldShow !== shown) {
             pluginAPI.callPluginMethod(shouldShow ? "create" : "destroy", {})

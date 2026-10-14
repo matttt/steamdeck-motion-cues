@@ -23,3 +23,9 @@ target_include_directories(imgui PUBLIC ${IMGUI_PATH} ${IMGUI_PATH}/backends)
 
 add_executable(SteamDeckMotionCues main.cpp)
 target_link_libraries(SteamDeckMotionCues PRIVATE imgui glfw ${OPENGL_LIBRARIES} ${X11_LIBRARIES} ${CMAKE_DL_LIBS})
+
+# Also find the bundled libraries when the renderer is launched directly.
+set_target_properties(SteamDeckMotionCues PROPERTIES
+    BUILD_WITH_INSTALL_RPATH TRUE
+    INSTALL_RPATH "$ORIGIN"
+)

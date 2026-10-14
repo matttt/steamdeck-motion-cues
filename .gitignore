@@ -13,3 +13,4 @@ backend/out
 backend/build
 backend/cmake-build-debug
 bin/
+release/

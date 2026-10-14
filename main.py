@@ -31,8 +31,13 @@ def ensure_config_dir():
     os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
 
 
-def build_backend_env() -> dict[str, str]:
+def build_backend_env(binary_path: str) -> dict[str, str]:
     env = os.environ.copy()
+    library_dir = os.path.dirname(os.path.abspath(binary_path))
+    inherited_library_path = env.get("LD_LIBRARY_PATH")
+    env["LD_LIBRARY_PATH"] = (
+        f"{library_dir}:{inherited_library_path}" if inherited_library_path else library_dir
+    )
     env["DISPLAY"] = ":0"
     env["XDG_RUNTIME_DIR"] = "/run/user/1000"
     env["HOME"] = "/home/deck"
@@ -196,7 +201,7 @@ class MotionCuesBackend:
 
         self.proc = subprocess.Popen(
             self.renderer_args(),
-            env=build_backend_env(),
+            env=build_backend_env(binary),
             preexec_fn=preexec_fn,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

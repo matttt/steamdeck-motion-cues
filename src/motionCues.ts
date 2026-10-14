@@ -1,5 +1,15 @@
 import {call} from "@decky/api"
 
+declare global {
+    interface Window {
+        NotificationStore?: {
+            BIsUserInGame?: () => boolean
+        }
+    }
+}
+
+export const isGameRunning = (): boolean => window.NotificationStore?.BIsUserInGame?.() ?? false
+
 export interface MotionCueSettings {
     enabled: boolean
     dotColor: string
