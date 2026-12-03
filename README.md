@@ -8,11 +8,30 @@ A small Decky plugin that draws accelerometer-driven cue dots over games.
 
 ## Install
 
-Download `SteamDeckMotionCues-0.1.0.zip` from the [latest release](https://github.com/matttt/steamdeck-motion-cues/releases/latest) and install it through Decky's ZIP installer. Use the release asset rather than GitHub's source-code ZIP.
+You need [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) installed on your Steam Deck.
 
-Launch a game in Gaming Mode before enabling Motion Cue Dots. The Enable toggle is unavailable until a game is running, including when testing simulated motion.
+1. Download `SteamDeckMotionCues-<version>.zip` from the [latest release](https://github.com/matttt/steamdeck-motion-cues/releases/latest). Use that release asset, not GitHub's "Source code" ZIP, which does not contain the built plugin.
+2. Put the ZIP on your Deck. Either download it with the browser in Desktop Mode, which saves it to `~/Downloads`, or copy it from another computer over SSH:
 
-The release ships one native executable with GLFW 3.4 linked statically. SteamOS provides libc, libstdc++, OpenGL and X11, including the X11 extensions GLFW loads at runtime. No additional packages are needed on the Deck.
+   ```sh
+   scp SteamDeckMotionCues-*.zip deck@steamdeck.local:Downloads/
+   ```
+
+3. In Gaming Mode, open the Quick Access menu (the `...` button), go to the Decky tab and select the gear icon. On the General page, turn on **Developer mode**.
+4. Open the **Developer** page, choose **Install Plugin from ZIP File**, browse to the ZIP and confirm the install.
+5. Launch a game, open **Motion Cue Dots** from the Decky tab and turn on **Enable**. The toggle stays unavailable until a game is running, including when testing with **Simulate Motion**.
+
+To update, install a newer ZIP the same way. Your settings are kept. To remove the plugin, open Decky's settings, go to **Plugins** and choose **Uninstall** from the plugin's menu.
+
+The plugin runs as the `deck` user and does not ask for root. It reads motion from the controller's built-in IMU, which SteamOS already lets the `deck` user access. The release ships one native executable with GLFW 3.4 linked statically. SteamOS provides libc, libstdc++, OpenGL and X11, so no extra packages are needed.
+
+### Troubleshooting
+
+If the dots do not appear, the plugin panel shows a "Renderer problem" line when the overlay fails to start. To see the full log, SSH into the Deck and run this while you toggle **Enable**:
+
+```sh
+journalctl -u plugin_loader -f
+```
 
 ## Controls
 
@@ -54,7 +73,7 @@ After building the frontend and renderer, create the installable ZIP and its SHA
 pnpm run package
 ```
 
-The files are written to `release/SteamDeckMotionCues-0.1.0.zip` and `release/SteamDeckMotionCues-0.1.0.zip.sha256`. Packaging checks that the renderer is a 64-bit x86 ELF executable.
+The files are written to `release/SteamDeckMotionCues-<version>.zip` and a matching `.sha256` file, where the version comes from `package.json`. Packaging checks that the renderer is a 64-bit x86 ELF executable.
 
 
 ## Attribution
