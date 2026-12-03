@@ -7,7 +7,7 @@
     "build": "node scripts/build.mjs",
     "watch": "rollup -c -w",
     "build:backend": "backend/build.sh",
-    "build:backend:docker": "docker build --platform linux/amd64 --output type=local,dest=. backend",
+    "build:backend:docker": "docker build --platform linux/amd64 --target artifacts --output type=local,dest=. backend",
     "package": "python3 scripts/package.py",
     "test": "tsc --noEmit"
   },

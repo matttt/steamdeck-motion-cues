@@ -44,7 +44,7 @@ Alternatively, build on Linux x86-64 with CMake, a C++ compiler, Python 3, patch
 pnpm run build:backend
 ```
 
-The native executable and its bundled runtime libraries are placed in `bin/`, the runtime path used by the plugin. The native build also copies the executable to `backend/out/SteamDeckMotionCues`. Library copyright notices are included in `bin/licenses/`, and `bin/libraries.json` records their versions and checksums. The loader searches this directory before system library paths; graphics drivers and the standard C/C++ runtime remain supplied by SteamOS.
+The native executable and its bundled runtime libraries are placed in `bin/`, the runtime path used by the plugin. Library copyright notices are included in `bin/licenses/`, and `bin/libraries.json` records their versions and checksums. The loader searches this directory before system library paths; graphics drivers and the standard C/C++ runtime remain supplied by SteamOS.
 
 After building the frontend and native bundle, create the installable ZIP and its SHA-256 checksum:
 
