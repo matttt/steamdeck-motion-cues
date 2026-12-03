@@ -6,6 +6,6 @@
   "publish": {
     "tags": ["utility", "accessibility", "motion-cues"],
     "description": "Draws accelerometer-driven motion cue dots over Steam Deck games.",
-    "image": ""
+    "image": "https://raw.githubusercontent.com/matttt/steamdeck-motion-cues/main/assets/store-image.jpg"
   }
 }
