@@ -6,6 +6,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -17,7 +18,10 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/hidraw.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <GLFW/glfw3.h>
@@ -29,7 +33,9 @@ static const char *GamescopeOverlayProperty = "GAMESCOPE_EXTERNAL_OVERLAY";
 
 #pragma pack(push, 1)
 struct SdHidFrame {
-    uint32_t Header;
+    uint16_t ReportVersion;
+    uint8_t ReportType;
+    uint8_t ReportLength;
     uint32_t Increment;
     uint32_t Buttons1;
     uint32_t Buttons2;
@@ -39,13 +45,15 @@ struct SdHidFrame {
     int16_t RightTrackpadX;
     int16_t RightTrackpadY;
 
-    int16_t AccelAxisRightToLeft;
-    int16_t AccelAxisTopToBottom;
-    int16_t AccelAxisFrontToBack;
+    // Deck report order for both sensors: X lateral, Y screen-normal,
+    // Z top-to-bottom. Fusion stays in this raw body coordinate system.
+    int16_t AccelX;
+    int16_t AccelY;
+    int16_t AccelZ;
 
-    int16_t GyroAxisRightToLeft;
-    int16_t GyroAxisTopToBottom;
-    int16_t GyroAxisFrontToBack;
+    int16_t GyroX;
+    int16_t GyroY;
+    int16_t GyroZ;
 
     int16_t Unknown1;
     int16_t Unknown2;
@@ -85,7 +93,7 @@ struct Settings {
     bool simulateMotion = false;
 };
 
-// Pixels of dot-field travel for one full wave-motion size cycle.
+// Pixels of dot-field travel per half-cycle of wave motion.
 static constexpr float kWaveLengthPx = 100.0f;
 
 // Wave-motion size envelope. Keep a positive floor so the two checkerboard
@@ -175,12 +183,15 @@ public:
     HidMotionDriver(uint16_t vid = 0x28DE, uint16_t pid = 0x1205, int interfaceNumber = 2)
         : vId(vid), pId(pid), interfaceNumber(interfaceNumber) {}
 
-    bool init() {
+    bool init(double now) {
         fd = openMatchingHidraw();
         if (fd < 0) {
+            scheduleRetry(now);
             std::cerr << "Could not open the Steam Deck hidraw IMU device." << std::endl;
             return false;
         }
+        retryDelay = 1.0;
+        resetFusion();
         if (!enableGyro())
             std::cerr << "Warning: IMU-enable command write failed." << std::endl;
         std::cout << "Reading IMU from hidraw device." << std::endl;
@@ -195,22 +206,32 @@ public:
     }
 
     bool sample(double now, Vec3 &linAccel) {
+        if (fd < 0 && (now < retryAt || !init(now))) return false;
         drainFrames(now);
-        if (fd < 0 || now - lastPacketTime > 1.0)
+        if (fd < 0 || lastPacketTime < 0.0 || now - lastPacketTime > 0.100)
             return false;
         linAccel = lastLinAccel;
         return true;
     }
 
+    float gravityMagnitude() const { return gravity.magnitude; }
+
 private:
     static constexpr float kCountsPerG = 16384.0f;
-    static constexpr float kG = 9.80665f;
-    static constexpr float kCountToMs2 = kG / kCountsPerG;
+    static constexpr float kCountToMs2 = 9.80665f / kCountsPerG; // nominal sensor scale
     static constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
     static constexpr float kGyroCountToRad = (2000.0f / 32768.0f) * kDegToRad;
-    static constexpr float kGravityAccelCorrection = 0.02f;
+    static constexpr float kReportPeriod = 0.004f; // SDL's Deck update_rate_us is 4000
+    static constexpr double kResetGap = 0.250;
+    static constexpr float kDirectionTau = 3.0f;
+    static constexpr float kMagnitudeTau = 30.0f;
+    static constexpr float kQuietGyro = 0.04f; // rad/s
+    static constexpr float kAlignedSeparation = 0.025f; // ~1.4 degrees
+    // Protect gravity from vehicle acceleration only for this long; a separation
+    // that persists is a slow tilt below the gyro deadzone and is corrected normally.
+    static constexpr float kWashoutHoldStart = 4.0f;
+    static constexpr float kWashoutHoldEnd = 8.0f;
     static constexpr float kGyroDeadzoneRad = 0.015f;
-    static constexpr float kMaxGyroDt = 0.05f;
     static constexpr int kZeroFramesToReenable = 250;
 
     uint16_t vId;
@@ -218,27 +239,51 @@ private:
     int interfaceNumber;
     int fd = -1;
 
-    double lastPacketTime = -100.0;
-    Vec3 gravity;
+    double retryAt = 0.0;
+    double retryDelay = 1.0;
+    double lastPacketTime = -1.0;
+    uint32_t lastIncrement = 0;
     Vec3 lastLinAccel;
-    bool gravityInit = false;
+    float forwardSign = 1.f;
     int zeroFrames = 0;
+
+    struct GravityEstimate {
+        Vec3 direction;
+        float magnitude = 0.f;
+        int initialSamples = 0;
+        float separatedTime = 0.f;
+        int quietSamples = 0;
+        float quietMin = 0.f;
+        float quietMax = 0.f;
+        float quietSum = 0.f;
+    } gravity;
+
+    void resetFusion() {
+        gravity = {};
+        lastPacketTime = -1.0;
+        lastLinAccel = {};
+        zeroFrames = 0;
+    }
+
+    void scheduleRetry(double now) {
+        retryAt = now + retryDelay;
+        retryDelay = std::min(2.0 * retryDelay, 5.0);
+    }
 
     static float applyDeadzone(float value, float threshold) {
         return std::fabs(value) < threshold ? 0.0f : value;
     }
 
     static bool isAllZero(const SdHidFrame &f) {
-        return f.AccelAxisRightToLeft == 0 && f.AccelAxisFrontToBack == 0 &&
-               f.AccelAxisTopToBottom == 0 && f.GyroAxisRightToLeft == 0 &&
-               f.GyroAxisFrontToBack == 0 && f.GyroAxisTopToBottom == 0;
+        return f.AccelX == 0 && f.AccelY == 0 && f.AccelZ == 0 &&
+               f.GyroX == 0 && f.GyroY == 0 && f.GyroZ == 0;
     }
 
     static Vec3 gyroFromFrame(const SdHidFrame &f) {
         return {
-            applyDeadzone(f.GyroAxisRightToLeft * kGyroCountToRad, kGyroDeadzoneRad),
-            applyDeadzone(f.GyroAxisTopToBottom * kGyroCountToRad, kGyroDeadzoneRad),
-            applyDeadzone(f.GyroAxisFrontToBack * kGyroCountToRad, kGyroDeadzoneRad)
+            applyDeadzone(f.GyroX * kGyroCountToRad, kGyroDeadzoneRad),
+            applyDeadzone(f.GyroY * kGyroCountToRad, kGyroDeadzoneRad),
+            applyDeadzone(f.GyroZ * kGyroCountToRad, kGyroDeadzoneRad)
         };
     }
 
@@ -262,32 +307,87 @@ private:
         };
     }
 
-    void processFrame(const SdHidFrame &f, double now) {
-        Vec3 accel{
-            f.AccelAxisRightToLeft * kCountToMs2,
-            f.AccelAxisTopToBottom * kCountToMs2,
-            f.AccelAxisFrontToBack * kCountToMs2
-        };
-        const float accelMag = vecLength(accel);
-        if (accelMag <= 0.0001f) return;
-
-        if (!gravityInit) {
-            gravity = withMagnitude(accel, kG, {0.0f, 0.0f, kG});
-            gravityInit = true;
-        } else {
-            const float dt = lastPacketTime > 0.0 ? clampf((float)(now - lastPacketTime), 0.0f, kMaxGyroDt) : 0.0f;
-            gravity = rotateGravityByGyro(gravity, gyroFromFrame(f), dt);
-            gravity = withMagnitude(gravity, kG, gravity);
-
-            const float accelError = std::fabs(accelMag - kG);
-            const float accelTrust = 1.0f - smoothstep(kG * 0.10f, kG * 0.45f, accelError);
-            const float correction = kGravityAccelCorrection * accelTrust;
-            const Vec3 accelGravity = withMagnitude(accel, kG, gravity);
-            gravity = withMagnitude(lerpVec(gravity, accelGravity, correction), kG, gravity);
+    void updateMagnitude(float accelMag, bool quiet) {
+        if (gravity.initialSamples < 16 && accelMag > 0.f) {
+            ++gravity.initialSamples;
+            gravity.magnitude += (accelMag - gravity.magnitude) / gravity.initialSamples;
+            return;
         }
 
-        lastLinAccel = {accel.x - gravity.x, accel.y - gravity.y, accel.z - gravity.z};
-        lastPacketTime = now;
+        // Only learn from complete 400 ms windows of quiet, contiguous samples.
+        // The direction check at the caller also excludes a steady horizontal brake.
+        if (!quiet) {
+            gravity.quietSamples = 0;
+            return;
+        }
+        if (gravity.quietSamples == 0) {
+            gravity.quietMin = gravity.quietMax = accelMag;
+            gravity.quietSum = 0.f;
+        }
+        gravity.quietMin = std::min(gravity.quietMin, accelMag);
+        gravity.quietMax = std::max(gravity.quietMax, accelMag);
+        if (gravity.quietMax - gravity.quietMin > gravity.magnitude * 0.02f) {
+            gravity.quietSamples = 0;
+            return;
+        }
+        gravity.quietSum += accelMag;
+        ++gravity.quietSamples;
+        if (gravity.quietSamples == 100) {
+            const float mean = gravity.quietSum / gravity.quietSamples;
+            const float gain = -std::expm1(-gravity.quietSamples * kReportPeriod / kMagnitudeTau);
+            gravity.magnitude += gain * (mean - gravity.magnitude);
+            gravity.quietSamples = 0;
+        }
+    }
+
+    Vec3 levelAcceleration(Vec3 lin, Vec3 up) {
+        // up x body X gives a horizontal perpendicular. Crossing back gives
+        // projected body X (lateral). Dotting with either axis rejects vertical bumps.
+        Vec3 forward = crossVec(up, {1.f, 0.f, 0.f});
+        const float lateralLength = vecLength(forward);
+        const float fade = smoothstep(0.10f, 0.30f, lateralLength);
+        const float vertical = dotVec(lin, up);
+        if (fade == 0.f) return {0.f, 0.f, vertical};
+        forward = scaleVec(forward, 1.f / lateralLength);
+        const Vec3 lateral = crossVec(forward, up);
+        // Point forward toward body +Y (screen-normal). forward.y equals up.z, which is
+        // near zero when the Deck lies flat, so only flip on a clear reversal; this
+        // keeps forward continuous (the same world direction) through the flat pose.
+        if (forward.y * forwardSign < -0.3f) forwardSign = -forwardSign;
+        forward = scaleVec(forward, forwardSign);
+        return {fade * dotVec(lin, lateral), fade * dotVec(lin, forward), vertical};
+    }
+
+    bool processFrame(const SdHidFrame &f, float dt, bool contiguous, Vec3 &leveled) {
+        const Vec3 accel{f.AccelX * kCountToMs2, f.AccelY * kCountToMs2, f.AccelZ * kCountToMs2};
+        const float accelMag = vecLength(accel);
+        if (gravity.initialSamples == 0 && accelMag == 0.f) return false;
+
+        const Vec3 gyro = gyroFromFrame(f);
+        const Vec3 predicted = rotateGravityByGyro(gravity.direction, gyro, dt);
+        const Vec3 measured = accelMag > 0.f ? scaleVec(accel, 1.f / accelMag) : predicted;
+        const Vec3 prior = gravity.initialSamples == 0 ? measured : predicted;
+        // Unit-vector separation is approximately the angle in radians at small angles.
+        // A few degrees unexplained by the gyro is consistent with vehicle acceleration.
+        const float separation = vecLength({measured.x - prior.x, measured.y - prior.y, measured.z - prior.z});
+        const float gyroRate = vecLength(gyro);
+        const bool quiet = contiguous && accelMag > 0.f && gyroRate < kQuietGyro && separation < kAlignedSeparation;
+        updateMagnitude(accelMag, quiet);
+
+        const float relativeError = std::fabs(accelMag - gravity.magnitude) / gravity.magnitude;
+        const float magnitudeTrust = 1.f - smoothstep(0.10f, 0.45f, relativeError);
+        const float quietWeight = 1.f - smoothstep(kQuietGyro, 0.15f, gyroRate);
+        const float separationWeight = smoothstep(kAlignedSeparation, 0.08f, separation);
+        gravity.separatedTime = separationWeight > 0.f ? gravity.separatedTime + dt : 0.f;
+        const float holdWeight = 1.f - smoothstep(kWashoutHoldStart, kWashoutHoldEnd, gravity.separatedTime);
+        // Retain 3% correction for slow gyro drift, even during a sustained brake.
+        const float directionTrust = 1.f - 0.97f * quietWeight * separationWeight * holdWeight;
+        const float gain = -std::expm1(-dt / kDirectionTau) * magnitudeTrust * directionTrust;
+        gravity.direction = withMagnitude(lerpVec(prior, measured, gain), 1.f, prior);
+
+        const Vec3 g = scaleVec(gravity.direction, gravity.magnitude);
+        leveled = levelAcceleration({accel.x - g.x, accel.y - g.y, accel.z - g.z}, gravity.direction);
+        return true;
     }
 
     static int readInterfaceNumber(const std::string &name) {
@@ -343,30 +443,57 @@ private:
     }
 
     void drainFrames(double now) {
-        if (fd < 0) return;
-
-        unsigned char buf[sizeof(SdHidFrame)];
-        ssize_t r;
-        SdHidFrame latestFrame{};
-        bool haveLatestFrame = false;
-        while ((r = read(fd, buf, sizeof(buf))) > 0) {
-            if (r < (ssize_t)sizeof(SdHidFrame)) continue;
-            const SdHidFrame *f = reinterpret_cast<const SdHidFrame *>(buf);
-
-            const bool allZero = isAllZero(*f);
-            if (allZero) {
-                if (++zeroFrames > kZeroFramesToReenable) {
+        Vec3 sum;
+        int count = 0;
+        // One extra byte distinguishes oversized hidraw reports from exact matches.
+        unsigned char buf[sizeof(SdHidFrame) + 1];
+        for (;;) {
+            const ssize_t r = read(fd, buf, sizeof(buf));
+            if (r <= 0) {
+                if (r < 0 && errno == EINTR) continue;
+                if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+                std::cerr << "Lost Deck IMU: " << (r == 0 ? "EOF" : std::strerror(errno)) << std::endl;
+                shutdown();
+                resetFusion();
+                scheduleRetry(now);
+                return;
+            }
+            SdHidFrame f;
+            if (r != static_cast<ssize_t>(sizeof(f))) continue;
+            std::memcpy(&f, buf, sizeof(f));
+            if (f.ReportVersion != 1 || f.ReportType != 0x09 || f.ReportLength != sizeof(f)) continue;
+            if (isAllZero(f)) {
+                if (++zeroFrames >= kZeroFramesToReenable) {
                     enableGyro();
                     zeroFrames = 0;
                 }
-            } else {
-                zeroFrames = 0;
-                latestFrame = *f;
-                haveLatestFrame = true;
+                continue;
             }
-        }
+            zeroFrames = 0;
 
-        if (haveLatestFrame) processFrame(latestFrame, now);
+            // Like SDL, advance sensor time by the nominal report period for each
+            // valid report; the packet counter is only used to skip repeats (its
+            // step size per report is not documented). A long wall-clock silence,
+            // e.g. the hidraw queue overflowing during a stall, starts a fresh estimate.
+            if (lastPacketTime >= 0.0) {
+                if (f.Increment == lastIncrement) continue;
+                if (now - lastPacketTime > kResetGap) {
+                    resetFusion();
+                    sum = {};
+                    count = 0;
+                }
+            }
+            const float dt = lastPacketTime < 0.0 ? 0.f : kReportPeriod;
+            Vec3 lin;
+            if (!processFrame(f, dt, lastPacketTime >= 0.0, lin)) continue;
+            lastPacketTime = now;
+            lastIncrement = f.Increment;
+            sum.x += lin.x;
+            sum.y += lin.y;
+            sum.z += lin.z;
+            ++count;
+        }
+        if (count > 0) lastLinAccel = scaleVec(sum, 1.f / count);
     }
 };
 
@@ -387,8 +514,7 @@ static Vec3 sampleSimulatedMotion(double elapsed) {
 
     Vec3 accel;
 
-    // Body-space axes match the HID linear acceleration axes: +Y is forward/back,
-    // +X is lateral. Coasting intervals intentionally produce zero acceleration.
+    // Already in the leveled screen frame: X is lateral and Y is forward.
     accel.y += pulseSegment(t, 0.0, 3.0, 2.1f);     // accelerate forward
     accel.y += pulseSegment(t, 5.2, 7.3, -2.4f);    // brake from forward speed
     accel.y += pulseSegment(t, 9.0, 11.5, -1.7f);   // accelerate backward
@@ -409,9 +535,32 @@ static void markGamescopeOverlay(GLFWwindow *window) {
     XChangeProperty(x11Display, x11Window, overlayAtom, XA_CARDINAL, 32, PropertyNewValue, (unsigned char *)&value, 1);
 }
 
+static volatile sig_atomic_t stopRequested = 0;
+
+static void requestStop(int) {
+    stopRequested = 1;
+}
+
+static bool lifetimePipeClosed() {
+    pollfd input{STDIN_FILENO, POLLIN, 0};
+    if (poll(&input, 1, 0) <= 0) return false;
+    if (input.revents & (POLLHUP | POLLERR | POLLNVAL)) return true;
+    if (!(input.revents & POLLIN)) return false;
+    char buf[64];
+    return read(STDIN_FILENO, buf, sizeof(buf)) == 0;
+}
+
 int main(int argc, const char *argv[]) {
     const Settings settings = readSettings(argc, argv);
     const bool debug = std::getenv("MOTION_CUES_DEBUG") != nullptr;
+    struct sigaction action{};
+    action.sa_handler = requestStop;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGTERM, &action, nullptr);
+    sigaction(SIGINT, &action, nullptr);
+    struct stat stdinInfo{};
+    // A terminal or /dev/null is a manual launch without the parent's pipe.
+    const bool watchStdin = fstat(STDIN_FILENO, &stdinInfo) == 0 && !S_ISCHR(stdinInfo.st_mode);
 
     if (!glfwInit()) {
         std::cerr << "glfwInit failed." << std::endl;
@@ -454,31 +603,26 @@ int main(int argc, const char *argv[]) {
     if (settings.simulateMotion)
         std::cout << "Using simulated motion input." << std::endl;
     else
-        input.init();
+        input.init(glfwGetTime());
 
     float flowVelX = 0.f;
     float flowVelY = 0.f;
-    float flowOffX = 0.f;
-    float flowOffY = 0.f;
-    float traveled = 0.f;  // accumulated dot-field travel distance, drives wave motion
+    double flowOffX = 0.0;
+    double flowOffY = 0.0;
+    double traveled = 0.0;
     const double startTime = glfwGetTime();
     double lastTime = startTime;
     double lastLog = 0.0;
+    int lastX = 0, lastY = 0, lastW = 0, lastH = 0;
 
     constexpr float kPi = 3.14159265358979323846f;
 
-    while (!glfwWindowShouldClose(window)) {
-        int wx, wy, W, H;
-        GLFWmonitor *monitor = glfwGetPrimaryMonitor();
-        glfwGetMonitorWorkarea(monitor, &wx, &wy, &W, &H);
-        glfwSetWindowPos(window, wx, wy);
-        glfwSetWindowSize(window, W, H);
-
+    while (!stopRequested && !glfwWindowShouldClose(window)) {
+        if (watchStdin && lifetimePipeClosed()) break;
+        glfwPollEvents();
         const double now = glfwGetTime();
         const float dt = (float)(now - lastTime);
         lastTime = now;
-
-        glfwPollEvents();
 
         Vec3 lin;
         const bool ok = settings.simulateMotion || input.sample(now, lin);
@@ -486,32 +630,49 @@ int main(int argc, const char *argv[]) {
             lin = sampleSimulatedMotion(now - startTime);
         const float pax = ok ? lin.x : 0.f;
         const float pay = ok ? lin.y : 0.f;
-        const float frameDt = clampf(dt, 0.0f, 0.05f);
         const float response = settings.response;
         const float dotAccelGain = kDotAccelGain * response;
 
-        flowVelX += -pax * dotAccelGain * frameDt;
-        flowVelY += pay * dotAccelGain * frameDt;
-
-        const float drag = std::exp(-kDotVelocityDrag * frameDt);
-        flowVelX *= drag;
-        flowVelY *= drag;
-
-        const float flowSpeed = std::sqrt(flowVelX * flowVelX + flowVelY * flowVelY);
-        if (flowSpeed > kDotMaxSpeed) {
-            const float maxSpeedScale = kDotMaxSpeed / flowSpeed;
-            flowVelX *= maxSpeedScale;
-            flowVelY *= maxSpeedScale;
+        int wx = 0, wy = 0, W = 0, H = 0;
+        GLFWmonitor *monitor = glfwGetPrimaryMonitor();
+        if (monitor) glfwGetMonitorWorkarea(monitor, &wx, &wy, &W, &H);
+        if (W <= 0 || H <= 0) {
+            glfwWaitEventsTimeout(0.016);
+            continue;
+        }
+        if (lastW == 0 || wx != lastX || wy != lastY) {
+            glfwSetWindowPos(window, wx, wy);
+            lastX = wx;
+            lastY = wy;
+        }
+        if (W != lastW || H != lastH) {
+            glfwSetWindowSize(window, W, H);
+            lastW = W;
+            lastH = H;
         }
 
-        flowOffX += flowVelX * frameDt;
-        flowOffY += flowVelY * frameDt;
-        traveled += std::sqrt(flowVelX * flowVelX + flowVelY * flowVelY) * frameDt;
+        const float frameDt = clampf(dt, 0.f, 0.250f);
+        const int steps = std::max(1, (int)std::ceil(frameDt / (1.f / 60.f)));
+        const float stepDt = frameDt / steps;
+        const float drag = std::exp(-kDotVelocityDrag * stepDt);
+        for (int step = 0; step < steps; ++step) {
+            flowVelX = (flowVelX - pax * dotAccelGain * stepDt) * drag;
+            flowVelY = (flowVelY + pay * dotAccelGain * stepDt) * drag;
+            const float speed = std::sqrt(flowVelX * flowVelX + flowVelY * flowVelY);
+            if (speed > kDotMaxSpeed) {
+                flowVelX *= kDotMaxSpeed / speed;
+                flowVelY *= kDotMaxSpeed / speed;
+            }
+            flowOffX += flowVelX * stepDt;
+            flowOffY += flowVelY * stepDt;
+            traveled += std::min(speed, kDotMaxSpeed) * stepDt;
+        }
+        traveled = std::fmod(traveled, 2.0 * kWaveLengthPx);
 
         if (debug && (now - lastLog) > 0.2) {
             lastLog = now;
             std::cerr << "[motion-cues] lin=(" << pax << "," << pay << "," << (ok ? lin.z : 0.f)
-                      << ") response=" << response
+                      << ") gravity=" << input.gravityMagnitude() << " response=" << response
                       << " flow=(" << flowVelX << "," << flowVelY << ")"
                       << (settings.simulateMotion ? " [simulated]" : ok ? "" : " [no device/stale]") << std::endl;
         }
@@ -526,8 +687,8 @@ int main(int argc, const char *argv[]) {
         const float shortest = (float)std::min(W, H);
         const float spacing = clampf(shortest / ((float)settings.dotAmount + 1.0f), 28.0f, 220.0f);
         const float baseRadius = clampf(spacing * 0.08f, 2.0f, 10.0f);
-        const float radius = baseRadius * (0.75f + 0.50f) * settings.dotSize;
-        const int alpha = (int)clampf(settings.opacity * (0.65f + 0.35f) * 255.0f, 0.0f, 255.0f);
+        const float radius = baseRadius * 1.25f * settings.dotSize;
+        const int alpha = (int)clampf(settings.opacity * 255.0f, 0.0f, 255.0f);
         const int red = (int)clampf(settings.colorR * 255.0f, 0.0f, 255.0f);
         const int green = (int)clampf(settings.colorG * 255.0f, 0.0f, 255.0f);
         const int blue = (int)clampf(settings.colorB * 255.0f, 0.0f, 255.0f);
@@ -538,18 +699,14 @@ int main(int argc, const char *argv[]) {
         const float eyeHalfW = eyeWFrac * W * 0.5f;
         const float eyeHalfH = eyeHFrac * H * 0.5f;
 
-        float offX = std::fmod(flowOffX, spacing);
-        if (offX < 0) offX += spacing;
-        float offY = std::fmod(flowOffY, spacing);
-        if (offY < 0) offY += spacing;
-
-        // Wave motion: dots pulse in size by a raised sine wave.
-        // Checkerboard neighbors run in opposite phase via a per-dot sign flip.
-        // Tracking how many whole cells the field has scrolled (wraps) keeps each
-        // physical dot's parity stable, so the checkerboard never snaps on wrap.
+        // Two cells repeat both the grid position and its checkerboard phase.
+        flowOffX = std::fmod(flowOffX, 2.0 * spacing);
+        flowOffY = std::fmod(flowOffY, 2.0 * spacing);
         const float wavePhase = 0.5f + 0.5f * std::sin(kPi * traveled / kWaveLengthPx);
         const long wrapsX = (long)std::floor(flowOffX / spacing);
         const long wrapsY = (long)std::floor(flowOffY / spacing);
+        const float offX = (float)(flowOffX - wrapsX * spacing);
+        const float offY = (float)(flowOffY - wrapsY * spacing);
 
         for (float gx = -spacing; gx <= W + spacing; gx += spacing) {
             const long absCol = (long)std::lround(gx / spacing) - wrapsX;

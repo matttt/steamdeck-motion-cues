@@ -1,9 +1,8 @@
-# Build against an older glibc than SteamOS, so the bundle also runs on older Decks.
-FROM ubuntu:22.04 AS toolchain
+# Build against Ubuntu 22.04's glibc and libstdc++ for compatibility with SteamOS.
+FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb AS toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake libglfw3-dev libgl1-mesa-dev libglu1-mesa-dev \
-    libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev \
-    libxxf86vm-dev patchelf python3 \
+    build-essential ca-certificates cmake libglvnd-dev \
+    libx11-dev libxcursor-dev libxext-dev libxi-dev libxinerama-dev libxrandr-dev \
     && rm -rf /var/lib/apt/lists/*
 ENV BUILD_DIR=/tmp/build
 

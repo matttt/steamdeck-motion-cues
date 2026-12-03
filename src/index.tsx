@@ -10,58 +10,44 @@ import {
     ToggleField,
 } from "@decky/ui"
 import {definePlugin} from "@decky/api"
-import {FC, useEffect, useState} from "react"
+import {FC, useEffect, useState, useSyncExternalStore} from "react"
 import {FaBraille, FaCog} from "react-icons/fa"
-import {defaultSettings, hexToHsl, hslaToHex, isGameRunning, MotionCueSettings, PluginAPI, pluginAPI} from "./motionCues"
-
-// Mirrors the toggle state so the background loop can read it without React.
-let motionCuesEnabled = false
+import {backend, hexToHsl, hslaToHex} from "./motionCues"
+import {getSnapshot, saveSettings, startMotionCues, subscribe, updateSlider} from "./motionCueStore"
 
 const colorPresets = ["#ffffff", "#00d9ff", "#73ff6b", "#ffcf4a", "#ff4f81"]
 
 const GEAR_KEY = "__gear__"
 
-const Content: FC<{serverAPI: PluginAPI}> = ({serverAPI}) => {
-    const [settings, setSettings] = useState<MotionCueSettings>({...defaultSettings})
+const Content: FC = () => {
+    const {gameRunning, settings, confirmed, settingsError} = useSyncExternalStore(subscribe, getSnapshot)
     const [hovered, setHovered] = useState<string | null>(null)
-    const [gameRunning, setGameRunning] = useState(isGameRunning)
-
-    const apply = (next: MotionCueSettings) => {
-        setSettings(next)
-        motionCuesEnabled = next.enabled
-    }
-
-    const reloadSettings = async () => {
-        const result = await serverAPI.callPluginMethod<Record<string, never>, MotionCueSettings>("get_settings", {})
-        if (result.success)
-            apply(result.result)
-        else
-            console.error("Motion Cue Dots: failed to load settings", result.result)
-    }
+    const [rendererError, setRendererError] = useState<string | null>(null)
+    const enabledOnServer = confirmed?.enabled ?? false
 
     useEffect(() => {
-        reloadSettings()
-        const timer = setInterval(() => setGameRunning(isGameRunning()), 100)
-        return () => clearInterval(timer)
-    }, [])
-
-    const saveSettings = async (patch: Partial<MotionCueSettings>) => {
-        // Recheck at the moment of enabling in case the game closed since the last poll.
-        if (patch.enabled === true && !isGameRunning()) {
-            setGameRunning(false)
-            return
+        let mounted = true
+        let polling = false
+        const refresh = async () => {
+            if (polling) return
+            polling = true
+            try {
+                const status = await backend.getStatus()
+                if (mounted) setRendererError(status.error)
+            } catch (error) {
+                console.error("Motion Cue Dots: failed to read renderer status", error)
+                if (mounted) setRendererError("Could not read renderer status.")
+            } finally {
+                polling = false
+            }
         }
-        apply({...settings, ...patch})
-
-        const result = await serverAPI.callPluginMethod<{settings: Partial<MotionCueSettings>}, MotionCueSettings>(
-            "save_settings",
-            {settings: patch}
-        )
-        if (result.success)
-            apply(result.result)
-        else
-            console.error("Motion Cue Dots: failed to save settings", result.result)
-    }
+        void refresh()
+        const timer = window.setInterval(refresh, 2000)
+        return () => {
+            mounted = false
+            window.clearInterval(timer)
+        }
+    }, [enabledOnServer])
 
     const openColorPicker = () => {
         const {h, s, l} = hexToHsl(settings.dotColor)
@@ -121,6 +107,18 @@ const Content: FC<{serverAPI: PluginAPI}> = ({serverAPI}) => {
                 </PanelSectionRow>
             )}
 
+            {settingsError && (
+                <PanelSectionRow>
+                    <div role="status" style={{color: "#ffc83d", fontSize: "0.9em"}}>{settingsError}</div>
+                </PanelSectionRow>
+            )}
+
+            {rendererError && (
+                <PanelSectionRow>
+                    <div role="status" style={{color: "#ffc83d", fontSize: "0.9em"}}>Renderer problem: {rendererError}</div>
+                </PanelSectionRow>
+            )}
+
             <PanelSectionRow>
                 <ToggleField
                     checked={settings.simulateMotion}
@@ -146,6 +144,8 @@ const Content: FC<{serverAPI: PluginAPI}> = ({serverAPI}) => {
                         {colorPresets.map((color) => (
                             <DialogButton
                                 key={color}
+                                aria-label={`Dot color ${color}`}
+                                aria-pressed={settings.dotColor.toLowerCase() === color}
                                 onClick={() => saveSettings({dotColor: color})}
                                 {...hoverHandlers(color)}
                                 style={{
@@ -161,6 +161,7 @@ const Content: FC<{serverAPI: PluginAPI}> = ({serverAPI}) => {
                             />
                         ))}
                         <DialogButton
+                            aria-label="Custom dot color"
                             onClick={openColorPicker}
                             {...hoverHandlers(GEAR_KEY)}
                             style={{
@@ -198,7 +199,7 @@ const Content: FC<{serverAPI: PluginAPI}> = ({serverAPI}) => {
                     step={1}
                     showValue
                     notchTicksVisible
-                    onChange={(value) => saveSettings({dotAmount: Math.round(value)})}
+                    onChange={(value) => updateSlider({dotAmount: Math.round(value)})}
                 />
             </PanelSectionRow>
 
@@ -210,7 +211,7 @@ const Content: FC<{serverAPI: PluginAPI}> = ({serverAPI}) => {
                     max={3}
                     step={0.05}
                     showValue
-                    onChange={(value) => saveSettings({dotSize: value})}
+                    onChange={(value) => updateSlider({dotSize: value})}
                 />
             </PanelSectionRow>
 
@@ -222,7 +223,7 @@ const Content: FC<{serverAPI: PluginAPI}> = ({serverAPI}) => {
                     max={1}
                     step={0.05}
                     showValue
-                    onChange={(value) => saveSettings({transparency: value})}
+                    onChange={(value) => updateSlider({transparency: value})}
                 />
             </PanelSectionRow>
 
@@ -234,42 +235,22 @@ const Content: FC<{serverAPI: PluginAPI}> = ({serverAPI}) => {
                     max={3}
                     step={0.25}
                     showValue
-                    onChange={(value) => saveSettings({response: value})}
+                    onChange={(value) => updateSlider({response: value})}
                 />
             </PanelSectionRow>
         </PanelSection>
     )
 }
 
-// Seed the enabled mirror on load so the loop works even before the panel is opened.
-const loadSettingsIntoMirror = async () => {
-    const result = await pluginAPI.callPluginMethod<Record<string, never>, MotionCueSettings>("get_settings", {})
-    if (result.success)
-        motionCuesEnabled = result.result.enabled
-}
-
 export default definePlugin(() => {
-    loadSettingsIntoMirror()
-
-    let shown = false
-    const timer = setInterval(() => {
-        const isInGame = isGameRunning()
-        const shouldShow = motionCuesEnabled && isInGame
-        if (shouldShow !== shown) {
-            pluginAPI.callPluginMethod(shouldShow ? "create" : "destroy", {})
-            shown = shouldShow
-        }
-    }, 100)
+    const onDismount = startMotionCues()
 
     return {
         name: "Motion Cue Dots",
         titleView: <div className={staticClasses.Title}>Motion Cues</div>,
-        content: <Content serverAPI={pluginAPI}/>,
+        content: <Content/>,
         icon: <FaBraille/>,
         alwaysRender: true,
-        onDismount() {
-            clearInterval(timer)
-            pluginAPI.callPluginMethod("destroy", {})
-        },
+        onDismount,
     }
 })
