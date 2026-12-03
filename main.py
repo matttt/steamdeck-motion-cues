@@ -1,22 +1,19 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager, suppress
-import grp
+from contextlib import suppress
 import json
 import math
 import os
 from pathlib import Path
 import pwd
-import secrets
-import stat
+import tempfile
 import time
-from typing import Any, Iterator
+from typing import Any
 
 import decky
 
 BINARY_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bin", "SteamDeckMotionCues")
-DECK_USER = getattr(decky, "DECKY_USER", None) or "deck"
 MAX_SETTINGS_BYTES = 64 * 1024
 MAX_QUICK_FAILURES = 5
 STABLE_SECONDS = 10
@@ -33,100 +30,44 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 
-def _target_user() -> pwd.struct_passwd:
-    if os.geteuid() == 0:
-        return pwd.getpwnam(DECK_USER)
-    return pwd.getpwuid(os.geteuid())
-
-
-@contextmanager
-def _as_user(user: pwd.struct_passwd) -> Iterator[None]:
-    """Temporarily act as `user` for file access in a user-controlled location."""
-    if os.geteuid() != 0:
-        yield
-        return
-
-    # Synchronous only: no coroutine may run while these IDs are in effect.
-    saved_groups = os.getgroups()
-    os.setgroups(os.getgrouplist(user.pw_name, user.pw_gid))
-    try:
-        os.setegid(user.pw_gid)
-        try:
-            os.seteuid(user.pw_uid)
-            try:
-                yield
-            finally:
-                os.seteuid(0)
-        finally:
-            os.setegid(0)
-    finally:
-        os.setgroups(saved_groups)
-
-
 SETTINGS_NAME = "settings.json"
 
 
-def _settings_dir() -> str:
-    return getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", None) or os.environ["DECKY_PLUGIN_SETTINGS_DIR"]
+def _settings_path() -> Path:
+    directory = getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", None) or os.environ["DECKY_PLUGIN_SETTINGS_DIR"]
+    return Path(directory) / SETTINGS_NAME
 
 
-def _open_settings_dir() -> int:
-    # Every settings operation below is relative to this descriptor and never follows
-    # a symlink in the final component, so a user who can write to the directory (or
-    # rename it) cannot redirect root's reads, writes or renames to another file.
-    return os.open(_settings_dir(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-
-
-def _read_json(name: str | Path, dir_fd: int | None = None) -> Any:
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError(f"{name} is not a regular file")
+def _read_json(path: Path) -> Any:
+    with path.open("rb") as stream:
         data = stream.read(MAX_SETTINGS_BYTES + 1)
     if len(data) > MAX_SETTINGS_BYTES:
-        raise ValueError(f"{name} exceeds 64 KiB")
+        raise ValueError(f"{path} exceeds 64 KiB")
     return json.loads(data)
 
 
-def _write_settings(dir_fd: int, settings: dict[str, Any]) -> None:
-    temporary = f".settings-{secrets.token_hex(8)}.tmp"
-    fd = os.open(
-        temporary,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-        0o644,
-        dir_fd=dir_fd,
-    )
+def _save_settings(settings: dict[str, Any]) -> None:
+    path = _settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".settings-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(settings, stream, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
-        # rename() replaces a planted symlink itself rather than following it.
-        os.replace(temporary, SETTINGS_NAME, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-        os.fsync(dir_fd)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
     except BaseException:
         with suppress(FileNotFoundError):
-            os.unlink(temporary, dir_fd=dir_fd)
+            os.unlink(temporary)
         raise
 
 
-def _save_settings(settings: dict[str, Any]) -> None:
-    dir_fd = _open_settings_dir()
-    try:
-        _write_settings(dir_fd, settings)
-    finally:
-        os.close(dir_fd)
-
-
 def _read_legacy_settings() -> Any:
-    user = _target_user()
-    home = getattr(decky, "DECKY_USER_HOME", None) or user.pw_dir
+    home = getattr(decky, "DECKY_USER_HOME", None) or pwd.getpwuid(os.getuid()).pw_dir
     legacy = Path(home) / ".config" / "MotionCueDots" / "config.json"
     try:
-        # Every component of this path is controlled by the user, so read it as them.
-        with _as_user(user):
-            data = _read_json(legacy)
+        data = _read_json(legacy)
     except FileNotFoundError:
         return {}
     except (OSError, ValueError, RecursionError) as exc:
@@ -137,23 +78,20 @@ def _read_legacy_settings() -> Any:
 
 
 def _load_settings() -> dict[str, Any]:
-    dir_fd = _open_settings_dir()
+    path = _settings_path()
     try:
-        try:
-            return sanitize_settings(_read_json(SETTINGS_NAME, dir_fd))
-        except FileNotFoundError:
-            data = _read_legacy_settings()
-        except (OSError, ValueError, RecursionError) as exc:
-            backup = f"{SETTINGS_NAME}.corrupt-{time.time_ns()}"
-            os.rename(SETTINGS_NAME, backup, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-            decky.logger.warning("Moved unreadable settings to %s: %s", backup, exc)
-            data = {}
+        return sanitize_settings(_read_json(path))
+    except FileNotFoundError:
+        data = _read_legacy_settings()
+    except (OSError, ValueError, RecursionError) as exc:
+        backup = path.with_name(f"{SETTINGS_NAME}.corrupt-{time.time_ns()}")
+        os.replace(path, backup)
+        decky.logger.warning("Moved unreadable settings to %s: %s", backup, exc)
+        data = {}
 
-        settings = sanitize_settings(data)
-        _write_settings(dir_fd, settings)
-        return settings
-    finally:
-        os.close(dir_fd)
+    settings = sanitize_settings(data)
+    _save_settings(settings)
+    return settings
 
 
 def clamp_number(value: Any, default: float, minimum: float, maximum: float) -> float:
@@ -288,22 +226,15 @@ class Plugin:
 
     async def _start(self, args: list[str]) -> None:
         try:
-            user = _target_user()
-            credentials: dict[str, Any] = {}
-            if os.geteuid() == 0:
-                groups = os.getgrouplist(user.pw_name, user.pw_gid)
-                input_gid = grp.getgrnam("input").gr_gid
-                if input_gid not in groups:
-                    groups.append(input_gid)
-                credentials = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": groups}
-
+            # The plugin runs as the desktop user, who already has read/write access to the
+            # controller's hidraw nodes through SteamOS's uaccess ACL, so no privilege change.
+            user = pwd.getpwuid(os.getuid())
             proc = await asyncio.create_subprocess_exec(
                 *args,
                 env=_renderer_env(user),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                **credentials,
             )
         except Exception as exc:
             self._record_failure(f"Could not launch renderer: {exc}")

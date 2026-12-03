@@ -1,7 +1,7 @@
 {
   "name": "MotionCueDots",
   "author": "Matthew Martori",
-  "flags": ["root"],
+  "flags": [],
   "api_version": 1,
   "publish": {
     "tags": ["utility", "accessibility", "motion-cues"],
