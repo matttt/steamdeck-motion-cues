@@ -12,47 +12,49 @@ Download `SteamDeckMotionCues-0.1.0.zip` from the [latest release](https://githu
 
 Launch a game in Gaming Mode before enabling Motion Cue Dots. The Enable toggle is unavailable until a game is running, including when testing simulated motion.
 
-The release includes GLFW, GLU, and their X11 support libraries beside the renderer. No additional system packages are needed; SteamOS supplies the standard C/C++ runtime and graphics drivers.
+The release ships one native executable with GLFW 3.4 linked statically. SteamOS provides libc, libstdc++, OpenGL and X11, including the X11 extensions GLFW loads at runtime. No additional packages are needed on the Deck.
 
 ## Controls
 
-- Enable: toggles the cue overlay.
-- Simulate motion: uses a looping car-like motion pattern instead of sensor input.
-- Dot color: hex color field plus presets.
-- Dot amount: controls dot density.
-- Transparency: controls dot alpha.
-- Motion response: scales how strongly acceleration affects flow and pulsing.
+- **Enable** toggles the cue overlay for the current game.
+- **Simulate Motion** uses a looping car-like motion pattern for testing.
+- **Wave Motion** makes checkerboard dots pulse in size as the field drifts.
+- **Dot Color** offers presets and a custom color picker.
+- **Dot Amount** controls the density of the dots.
+- **Dot Size** adjusts the size of each dot.
+- **Transparency** adjusts dot opacity.
+- **Motion Response** scales how strongly acceleration moves the dots.
 
 ## Build
 
-Install frontend dependencies, then build the Decky bundle:
+Install frontend dependencies and build the Decky bundle.
 
 ```sh
 pnpm install
 pnpm run build
 ```
 
-Build the native renderer and bundle its libraries using Docker (Linux x86-64, including when building on macOS):
+Build the Linux x86-64 renderer with Docker on Linux or macOS. The Ubuntu 22.04 build fetches the pinned GLFW 3.4 source archive, verifies its SHA-256 and compiles its X11 backend into the renderer.
 
 ```sh
 pnpm run build:backend:docker
 ```
 
-Alternatively, build on Linux x86-64 with CMake, a C++ compiler, Python 3, patchelf, GLFW, GLU, OpenGL, and X11 development packages installed:
+To build directly on Linux x86-64, install CMake 3.14 or newer, C and C++17 compilers, Make, GNU binutils, CA certificates, and the GLVND and X11 development headers (Xlib, Xext, Xcursor, Xi, Xinerama and Xrandr).
 
 ```sh
 pnpm run build:backend
 ```
 
-The native executable and its bundled runtime libraries are placed in `bin/`, the runtime path used by the plugin. Library copyright notices are included in `bin/licenses/`, and `bin/libraries.json` records their versions and checksums. The loader searches this directory before system library paths; graphics drivers and the standard C/C++ runtime remain supplied by SteamOS.
+Both builds check the executable's direct shared-library dependencies and reject GLIBC versions above 2.35 or GLIBCXX versions above 3.4.30. Only `bin/SteamDeckMotionCues` is exported. The release includes the renderer and frontend license notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-After building the frontend and native bundle, create the installable ZIP and its SHA-256 checksum:
+After building the frontend and renderer, create the installable ZIP and its SHA-256 checksum.
 
 ```sh
 pnpm run package
 ```
 
-The files are written to `release/SteamDeckMotionCues-0.1.0.zip` and `release/SteamDeckMotionCues-0.1.0.zip.sha256`. Packaging validates the x86-64 binaries and bundle checksums and includes only plugin runtime files and license notices.
+The files are written to `release/SteamDeckMotionCues-0.1.0.zip` and `release/SteamDeckMotionCues-0.1.0.zip.sha256`. Packaging checks that the renderer is a 64-bit x86 ELF executable.
 
 
 ## Attribution
