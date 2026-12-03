@@ -1,6 +1,10 @@
 {
   "name": "steamdeck-motion-cues",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/matttt/steamdeck-motion-cues.git"
+  },
   "description": "A Decky plugin that draws Steam Deck accelerometer-driven motion cue dots over games.",
   "type": "module",
   "scripts": {
