@@ -1,15 +1,5 @@
 import {call} from "@decky/api"
 
-declare global {
-    interface Window {
-        NotificationStore?: {
-            BIsUserInGame?: () => boolean
-        }
-    }
-}
-
-export const isGameRunning = (): boolean => window.NotificationStore?.BIsUserInGame?.() ?? false
-
 export interface MotionCueSettings {
     enabled: boolean
     dotColor: string
@@ -27,7 +17,7 @@ export const defaultSettings: MotionCueSettings = {
     dotAmount: 4,
     dotSize: 1,
     transparency: 0.3,
-    response: 1,
+    response: 1.5,
     waveMotion: false,
     simulateMotion: false,
 }
@@ -80,53 +70,17 @@ export const hslaToHex = (hsla: string): string => {
     return hslToHex(Number(match[1]), Number(match[2]), Number(match[3]))
 }
 
-export interface PluginCallSuccess<T = unknown> {
-    success: true
-    result: T
+interface Status {
+    running: boolean
+    gameRunning: boolean
+    enabled: boolean
+    error: string | null
 }
 
-export interface PluginCallError {
-    success: false
-    result: string
-}
-
-export type PluginCallResult<T = unknown> = PluginCallSuccess<T> | PluginCallError
-
-interface PluginMethodCaller {
-    <Args extends Record<string, unknown> = Record<string, never>, Return = unknown>(
-        route: string,
-        args?: Args
-    ): Promise<PluginCallResult<Return>>
-}
-
-export interface PluginAPI {
-    callPluginMethod: PluginMethodCaller
-}
-
-const callPluginMethod: PluginMethodCaller = async <Args extends Record<string, unknown>, Return>(
-    route: string,
-    args?: Args
-) => {
-    try {
-        const values = Object.values(args ?? {})
-        const result = await call<unknown[], Return | PluginCallResult<Return>>(route, ...values)
-        if (
-            result &&
-            typeof result === "object" &&
-            "success" in result &&
-            typeof result.success === "boolean" &&
-            "result" in result
-        )
-            return result as PluginCallResult<Return>
-        return {success: true, result: result as Return}
-    } catch (error) {
-        return {
-            success: false,
-            result: `${route}: ${error instanceof Error ? error.message : String(error)}`,
-        }
-    }
-}
-
-export const pluginAPI: PluginAPI = {
-    callPluginMethod,
+export const backend = {
+    getSettings: () => call<[], MotionCueSettings>("get_settings"),
+    saveSettings: (patch: Partial<MotionCueSettings>) =>
+        call<[Partial<MotionCueSettings>], MotionCueSettings>("save_settings", patch),
+    setGameRunning: (running: boolean) => call<[boolean], Status>("set_game_running", running),
+    getStatus: () => call<[], Status>("get_status"),
 }
