@@ -10,16 +10,10 @@ A small Decky plugin that draws accelerometer-driven cue dots over games.
 
 You need [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) installed on your Steam Deck.
 
-1. Download `SteamDeckMotionCues-<version>.zip` from the [latest release](https://github.com/matttt/steamdeck-motion-cues/releases/latest). Use that release asset, not GitHub's "Source code" ZIP, which does not contain the built plugin.
-2. Put the ZIP on your Deck. Either download it with the browser in Desktop Mode, which saves it to `~/Downloads`, or copy it from another computer over SSH:
-
-   ```sh
-   scp SteamDeckMotionCues-*.zip deck@steamdeck.local:Downloads/
-   ```
-
-3. In Gaming Mode, open the Quick Access menu (the `...` button), go to the Decky tab and select the gear icon. On the General page, turn on **Developer mode**.
-4. Open the **Developer** page, choose **Install Plugin from ZIP File**, browse to the ZIP and confirm the install.
-5. Launch a game, open **Motion Cue Dots** from the Decky tab and turn on **Enable**. The toggle stays unavailable until a game is running, including when testing with **Simulate Motion**.
+1. Download `SteamDeckMotionCues-<version>.zip` from the [latest release](https://github.com/matttt/steamdeck-motion-cues/releases/latest) on your deck in desktop mode. Use that release .zip, not GitHub's "Source code" .zip, which does not contain the built plugin.
+2. In Gaming Mode, open the Quick Access menu (the `...` button), go to the Decky tab and select the gear icon. On the General page, turn on **Developer mode**.
+3. Open the **Developer** page, choose **Install Plugin from ZIP File**, browse to the ZIP (firefox downloads to the Downloads folder by default) and confirm the install.
+4. Launch a game, open **Motion Cue Dots** from the Decky tab and turn on **Enable** (have to be running a game)
 
 To update, install a newer ZIP the same way. Your settings are kept. To remove the plugin, open Decky's settings, go to **Plugins** and choose **Uninstall** from the plugin's menu.
 
