@@ -2,6 +2,8 @@
 #include "imgui/backends/imgui_impl_glfw.h"
 #include "imgui/backends/imgui_impl_opengl3.h"
 
+#include "gamescope_reshade.h"
+
 #include <X11/X.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -91,6 +93,7 @@ struct Settings {
     float colorB = 1.0f;
     bool wave = false;
     bool simulateMotion = false;
+    bool invert = false;  // invert the game pixels under each dot via gamescope ReShade
 };
 
 // Pixels of dot-field travel per half-cycle of wave motion.
@@ -175,6 +178,7 @@ static Settings readSettings(int argc, const char *argv[]) {
     settings.colorB = clampf(readFloatFlag(argc, argv, "--color-b", settings.colorB), 0.0f, 1.0f);
     settings.wave = readIntFlag(argc, argv, "--wave", settings.wave ? 1 : 0) != 0;
     settings.simulateMotion = readIntFlag(argc, argv, "--simulate-motion", settings.simulateMotion ? 1 : 0) != 0;
+    settings.invert = readIntFlag(argc, argv, "--invert", settings.invert ? 1 : 0) != 0;
     return settings;
 }
 
@@ -550,6 +554,43 @@ static bool lifetimePipeClosed() {
     return read(STDIN_FILENO, buf, sizeof(buf)) == 0;
 }
 
+static std::string invertEffectPath() {
+    if (const char *path = std::getenv("MOTION_CUES_RESHADE_EFFECT"); path && *path) return path;
+    // The effect ships in the plugin directory: <plugin>/bin/SteamDeckMotionCues and
+    // <plugin>/reshade/MotionCues.fx.
+    char exe[4096];
+    const ssize_t length = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (length <= 0) return {};
+    std::string plugin(exe, (size_t)length);
+    for (int i = 0; i < 2; ++i) {
+        const size_t slash = plugin.rfind('/');
+        if (slash == std::string::npos) return {};
+        plugin.resize(slash);
+    }
+    return reshadePathFor(plugin + "/reshade/MotionCues.fx");
+}
+
+static bool startInvertEffect(GamescopeReshade &reshade) {
+    const std::string path = invertEffectPath();
+    if (path.empty()) {
+        std::cerr << "Could not locate the inverted-dots effect." << std::endl;
+        return false;
+    }
+    // gamescope runs one effect at a time. Leave another client's effect alone; a
+    // leftover MotionCues effect from a renderer that was killed is ours to replace.
+    const std::string current = currentReshadeEffect();
+    const std::string suffix = "MotionCues.fx";
+    const bool ours = current.size() >= suffix.size() &&
+                      current.compare(current.size() - suffix.size(), suffix.size(), suffix) == 0;
+    if (!current.empty() && !ours) {
+        std::cerr << "Another ReShade effect is active (" << current << ")." << std::endl;
+        return false;
+    }
+    if (!reshade.start(path)) return false;
+    std::cout << "Loading ReShade effect " << path << std::endl;
+    return true;
+}
+
 int main(int argc, const char *argv[]) {
     const Settings settings = readSettings(argc, argv);
     const bool debug = std::getenv("MOTION_CUES_DEBUG") != nullptr;
@@ -558,6 +599,9 @@ int main(int argc, const char *argv[]) {
     sigemptyset(&action.sa_mask);
     sigaction(SIGTERM, &action, nullptr);
     sigaction(SIGINT, &action, nullptr);
+    sigaction(SIGHUP, &action, nullptr);
+    // Output goes to the plugin's pipe; losing it must not skip the ReShade cleanup.
+    signal(SIGPIPE, SIG_IGN);
     struct stat stdinInfo{};
     // A terminal or /dev/null is a manual launch without the parent's pipe.
     const bool watchStdin = fstat(STDIN_FILENO, &stdinInfo) == 0 && !S_ISCHR(stdinInfo.st_mode);
@@ -604,6 +648,12 @@ int main(int argc, const char *argv[]) {
         std::cout << "Using simulated motion input." << std::endl;
     else
         input.init(glfwGetTime());
+
+    GamescopeReshade reshade;
+    bool invertActive = settings.invert && startInvertEffect(reshade);
+    bool invertEnabled = false;
+    if (settings.invert && !invertActive)
+        std::cerr << "Drawing colored dots instead of inverted ones." << std::endl;
 
     float flowVelX = 0.f;
     float flowVelY = 0.f;
@@ -708,7 +758,29 @@ int main(int argc, const char *argv[]) {
         const float offX = (float)(flowOffX - wrapsX * spacing);
         const float offY = (float)(flowOffY - wrapsY * spacing);
 
-        for (float gx = -spacing; gx <= W + spacing; gx += spacing) {
+        if (invertActive) {
+            // The effect draws the same field over the game frame, inverting what is under it.
+            const float flow[4] = {(float)flowOffX, (float)flowOffY, wavePhase, 1.0f};
+            const float grid[4] = {spacing, radius, 1.0f, settings.wave ? 1.0f : 0.0f};
+            const float color[4] = {settings.colorR, settings.colorG, settings.colorB, 1.0f};
+            const float screen[2] = {(float)W, (float)H};
+            reshade.setFloats("mc_flow", flow, 4);
+            reshade.setFloats("mc_grid", grid, 4);
+            reshade.setFloats("mc_color", color, 4);
+            reshade.setFloats("mc_screen", screen, 2);
+            if (!invertEnabled) {
+                // Enable only once the uniforms hold real values.
+                reshade.enable();
+                invertEnabled = true;
+            }
+            if (!reshade.pump()) {
+                std::cerr << "Lost the connection to gamescope; drawing colored dots instead." << std::endl;
+                reshade.stop();
+                invertActive = false;
+            }
+        }
+
+        for (float gx = -spacing; !invertActive && gx <= W + spacing; gx += spacing) {
             const long absCol = (long)std::lround(gx / spacing) - wrapsX;
             for (float gy = -spacing; gy <= H + spacing; gy += spacing) {
                 const long absRow = (long)std::lround(gy / spacing) - wrapsY;
@@ -745,6 +817,7 @@ int main(int argc, const char *argv[]) {
         glfwSwapBuffers(window);
     }
 
+    reshade.stop();
     if (!settings.simulateMotion)
         input.shutdown();
     ImGui_ImplOpenGL3_Shutdown();

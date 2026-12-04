@@ -23,6 +23,24 @@ FetchContent_MakeAvailable(glfw)
 find_package(OpenGL REQUIRED COMPONENTS OpenGL)
 find_package(X11 REQUIRED)
 find_package(Threads REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+
+# Client bindings for gamescope's ReShade protocol.
+set(RESHADE_PROTOCOL ${CMAKE_CURRENT_SOURCE_DIR}/protocol/gamescope-reshade.xml)
+set(RESHADE_HEADER ${CMAKE_CURRENT_BINARY_DIR}/gamescope-reshade-client-protocol.h)
+set(RESHADE_CODE ${CMAKE_CURRENT_BINARY_DIR}/gamescope-reshade-protocol.c)
+add_custom_command(
+    OUTPUT ${RESHADE_HEADER}
+    COMMAND ${WAYLAND_SCANNER} client-header ${RESHADE_PROTOCOL} ${RESHADE_HEADER}
+    DEPENDS ${RESHADE_PROTOCOL}
+)
+add_custom_command(
+    OUTPUT ${RESHADE_CODE}
+    COMMAND ${WAYLAND_SCANNER} private-code ${RESHADE_PROTOCOL} ${RESHADE_CODE}
+    DEPENDS ${RESHADE_PROTOCOL}
+)
 
 set(IMGUI_PATH imgui)
 file(GLOB IMGUI_SOURCES
@@ -35,7 +53,8 @@ add_library(imgui STATIC ${IMGUI_SOURCES})
 target_include_directories(imgui PUBLIC ${IMGUI_PATH} ${IMGUI_PATH}/backends)
 target_link_libraries(imgui PRIVATE glfw)
 
-add_executable(SteamDeckMotionCues main.cpp)
+add_executable(SteamDeckMotionCues main.cpp gamescope_reshade.cpp ${RESHADE_CODE} ${RESHADE_HEADER})
+target_include_directories(SteamDeckMotionCues PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(SteamDeckMotionCues PRIVATE
-    imgui glfw OpenGL::OpenGL X11::X11 ${CMAKE_DL_LIBS} Threads::Threads
+    imgui glfw OpenGL::OpenGL X11::X11 PkgConfig::WAYLAND_CLIENT ${CMAKE_DL_LIBS} Threads::Threads
 )

@@ -15,6 +15,7 @@ import decky
 
 BINARY_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bin", "SteamDeckMotionCues")
 MAX_SETTINGS_BYTES = 64 * 1024
+DOT_STYLES = ("transparent", "inverted")
 MAX_QUICK_FAILURES = 5
 STABLE_SECONDS = 10
 
@@ -27,6 +28,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "response": 1.5,
     "waveMotion": False,
     "simulateMotion": False,
+    "dotStyle": "transparent",
 }
 
 
@@ -132,6 +134,8 @@ def sanitize_settings(settings: Any) -> dict[str, Any]:
         if isinstance(settings.get(key), bool):
             sanitized[key] = settings[key]
     sanitized["dotColor"] = normalize_color(settings.get("dotColor"))
+    if settings.get("dotStyle") in DOT_STYLES:
+        sanitized["dotStyle"] = settings["dotStyle"]
     sanitized["dotAmount"] = int(
         clamp_number(settings.get("dotAmount"), DEFAULT_SETTINGS["dotAmount"], 2, 24)
     )
@@ -177,6 +181,7 @@ def _renderer_args(settings: dict[str, Any]) -> list[str]:
         "--color-b", f"{blue:.4f}",
         "--wave", "1" if settings["waveMotion"] else "0",
         "--simulate-motion", "1" if settings["simulateMotion"] else "0",
+        "--invert", "1" if settings["dotStyle"] == "inverted" else "0",
     ]
 
 
@@ -192,6 +197,33 @@ async def _drain_output(stdout: asyncio.StreamReader) -> None:
             line.extend(part[:2000 - len(line)])
     if line:
         decky.logger.info("[renderer] %s", line.decode(errors="replace").strip())
+
+
+RESHADE_EFFECT_NAME = "MotionCues.fx"
+
+
+async def _clear_stale_reshade_effect(env: dict[str, str]) -> None:
+    """Remove our gamescope ReShade effect if the renderer died without removing it.
+
+    gamescope keeps the effect (and its last dot positions) when the protocol client
+    disconnects, so a killed renderer would leave frozen dots over the game.
+    """
+    try:
+        query = await asyncio.create_subprocess_exec(
+            "xprop", "-root", "-notype", "GAMESCOPE_RESHADE_EFFECT",
+            env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        output, _ = await asyncio.wait_for(query.communicate(), timeout=2)
+        if not output.decode(errors="replace").strip().endswith(f'{RESHADE_EFFECT_NAME}"'):
+            return
+        remove = await asyncio.create_subprocess_exec(
+            "xprop", "-root", "-remove", "GAMESCOPE_RESHADE_EFFECT",
+            env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(remove.wait(), timeout=2)
+        decky.logger.info("Removed the renderer's leftover ReShade effect")
+    except Exception as exc:
+        decky.logger.warning("Could not check for a leftover ReShade effect: %s", exc)
 
 
 class Plugin:
@@ -254,8 +286,11 @@ class Plugin:
             except Exception as exc:
                 decky.logger.error("Could not drain renderer output: %s", exc)
         self._drain_task = None
+        args = self._active_args or []
         self._proc = None
         self._active_args = None
+        if "--invert" in args and args[args.index("--invert") + 1] == "1":
+            await _clear_stale_reshade_effect(_renderer_env(pwd.getpwuid(os.getuid())))
 
     async def _stop(self) -> None:
         proc = self._proc

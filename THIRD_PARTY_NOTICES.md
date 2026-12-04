@@ -27,6 +27,18 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source
    distribution.
 
+## gamescope ReShade protocol
+
+The renderer includes client code generated from gamescope's `gamescope-reshade.xml` protocol under the MIT license. [gamescope](https://github.com/ValveSoftware/gamescope/blob/3.16.23/protocol/gamescope-reshade.xml)
+
+Copyright © 2024 Wayne Heaney
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next paragraph) shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ## Dear ImGui 1.89 WIP
 
 The renderer includes Dear ImGui and its GLFW and OpenGL backends. [Dear ImGui 1.89 license](https://github.com/ocornut/imgui/blob/v1.89/LICENSE.txt)

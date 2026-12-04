@@ -16,7 +16,7 @@ while IFS= read -r library; do
     case "$library" in
         libc.so.6|libm.so.6|libdl.so.2|libpthread.so.0|librt.so.1|\
         libstdc++.so.6|libgcc_s.so.1|libGL.so.1|libOpenGL.so.0|libGLX.so.0|\
-        libGLdispatch.so.0|libX11.so.6) ;;
+        libGLdispatch.so.0|libX11.so.6|libwayland-client.so.0) ;;
         *) echo "Unexpected DT_NEEDED entry: $library" >&2; exit 1 ;;
     esac
 done <<< "$needed"
