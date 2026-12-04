@@ -23,7 +23,7 @@ You need [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) insta
 
 To update, install a newer ZIP the same way. Your settings are kept. To remove the plugin, open Decky's settings, go to **Plugins** and choose **Uninstall** from the plugin's menu.
 
-The plugin runs as the `deck` user and does not ask for root. It reads motion from the controller's built-in IMU, which SteamOS already lets the `deck` user access. The release ships one native executable with GLFW 3.4 linked statically. SteamOS provides libc, libstdc++, OpenGL and X11, so no extra packages are needed.
+The plugin runs as the `deck` user and does not ask for root. It reads motion from the controller's built-in IMU, which SteamOS already lets the `deck` user access. The release ships one native executable with GLFW 3.4 linked statically. SteamOS provides libc, libstdc++, OpenGL, X11 and the Wayland client library, so no extra packages are needed.
 
 ### Troubleshooting
 
@@ -38,10 +38,11 @@ journalctl -u plugin_loader -f
 - **Enable** toggles the cue overlay for the current game.
 - **Simulate Motion** uses a looping car-like motion pattern for testing.
 - **Wave Motion** makes checkerboard dots pulse in size as the field drifts.
-- **Dot Color** offers presets and a custom color picker.
+- **Dot Style** chooses Inverted dots, the default, which invert the game's colors underneath them so they stay visible on both light and dark scenes, or Transparent dots, drawn in the Dot Color at the chosen Transparency. Dot Color and Transparency only appear for Transparent dots. This uses gamescope's ReShade support, so it replaces any other ReShade effect and keeps gamescope compositing every frame, which costs some battery.
+- **Dot Color** offers presets and a custom color picker for Transparent dots.
 - **Dot Amount** controls the density of the dots.
 - **Dot Size** adjusts the size of each dot.
-- **Transparency** adjusts dot opacity.
+- **Transparency** adjusts the opacity of Transparent dots.
 - **Motion Response** scales how strongly acceleration moves the dots.
 
 ## Build
@@ -59,7 +60,7 @@ Build the Linux x86-64 renderer with Docker on Linux or macOS. The Ubuntu 22.04 
 pnpm run build:backend:docker
 ```
 
-To build directly on Linux x86-64, install CMake 3.14 or newer, C and C++17 compilers, Make, GNU binutils, CA certificates, and the GLVND and X11 development headers (Xlib, Xext, Xcursor, Xi, Xinerama and Xrandr).
+To build directly on Linux x86-64, install CMake 3.14 or newer, C and C++17 compilers, Make, GNU binutils, CA certificates, and pkg-config, the Wayland client development files including `wayland-scanner`, and the GLVND and X11 development headers (Xlib, Xext, Xcursor, Xi, Xinerama and Xrandr).
 
 ```sh
 pnpm run build:backend

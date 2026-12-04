@@ -1,5 +1,7 @@
 import {call} from "@decky/api"
 
+export type DotStyle = "transparent" | "inverted"
+
 export interface MotionCueSettings {
     enabled: boolean
     dotColor: string
@@ -9,6 +11,7 @@ export interface MotionCueSettings {
     response: number
     waveMotion: boolean
     simulateMotion: boolean
+    dotStyle: DotStyle
 }
 
 export const defaultSettings: MotionCueSettings = {
@@ -20,6 +23,7 @@ export const defaultSettings: MotionCueSettings = {
     response: 1.5,
     waveMotion: false,
     simulateMotion: false,
+    dotStyle: "inverted",
 }
 
 // --- Color helpers (Decky's ColorPickerModal speaks hsla, the renderer wants hex) ---
