@@ -38,7 +38,7 @@ journalctl -u plugin_loader -f
 - **Enable** toggles the cue overlay for the current game.
 - **Simulate Motion** uses a looping car-like motion pattern for testing.
 - **Wave Motion** makes checkerboard dots pulse in size as the field drifts.
-- **Dot Style** chooses Transparent dots, drawn in the Dot Color at the chosen Transparency, or Inverted dots, which invert the game's colors underneath them so they stay visible on both light and dark scenes. Inverted dots hide the Dot Color and Transparency settings. This uses gamescope's ReShade support, so it replaces any other ReShade effect and keeps gamescope compositing every frame, which costs some battery.
+- **Dot Style** chooses Inverted dots, the default, which invert the game's colors underneath them so they stay visible on both light and dark scenes, or Transparent dots, drawn in the Dot Color at the chosen Transparency. Dot Color and Transparency only appear for Transparent dots. This uses gamescope's ReShade support, so it replaces any other ReShade effect and keeps gamescope compositing every frame, which costs some battery.
 - **Dot Color** offers presets and a custom color picker for Transparent dots.
 - **Dot Amount** controls the density of the dots.
 - **Dot Size** adjusts the size of each dot.

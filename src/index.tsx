@@ -19,8 +19,8 @@ import {getSnapshot, saveSettings, startMotionCues, subscribe, updateSlider} fro
 const colorPresets = ["#ffffff", "#00d9ff", "#73ff6b", "#ffcf4a", "#ff4f81"]
 
 const dotStyleOptions: {data: DotStyle; label: string}[] = [
-    {data: "transparent", label: "Transparent"},
     {data: "inverted", label: "Inverted"},
+    {data: "transparent", label: "Transparent"},
 ]
 
 const GEAR_KEY = "__gear__"

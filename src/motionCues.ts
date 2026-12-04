@@ -23,7 +23,7 @@ export const defaultSettings: MotionCueSettings = {
     response: 1.5,
     waveMotion: false,
     simulateMotion: false,
-    dotStyle: "transparent",
+    dotStyle: "inverted",
 }
 
 // --- Color helpers (Decky's ColorPickerModal speaks hsla, the renderer wants hex) ---

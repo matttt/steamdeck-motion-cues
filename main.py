@@ -15,7 +15,7 @@ import decky
 
 BINARY_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bin", "SteamDeckMotionCues")
 MAX_SETTINGS_BYTES = 64 * 1024
-DOT_STYLES = ("transparent", "inverted")
+DOT_STYLES = ("inverted", "transparent")
 MAX_QUICK_FAILURES = 5
 STABLE_SECONDS = 10
 
@@ -28,7 +28,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "response": 1.5,
     "waveMotion": False,
     "simulateMotion": False,
-    "dotStyle": "transparent",
+    "dotStyle": "inverted",
 }
 
 
