@@ -8,6 +8,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <algorithm>
+#include <chrono>
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <thread>
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -591,6 +593,49 @@ static bool startInvertEffect(GamescopeReshade &reshade) {
     return true;
 }
 
+// The transparent overlay window that draws colored dots. Inverted dots are drawn by
+// gamescope's ReShade pass instead, so this is only opened when they are not in use.
+static GLFWwindow *openOverlayWindow() {
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+    glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, GLFW_TRUE);
+    glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
+    glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
+#ifdef GLFW_MOUSE_PASSTHROUGH
+    glfwWindowHint(GLFW_MOUSE_PASSTHROUGH, GLFW_TRUE);
+#endif
+
+    GLFWwindow *window = glfwCreateWindow(1280, 800, "Steam Deck Motion Cues", nullptr, nullptr);
+    if (!window) {
+        std::cerr << "glfwCreateWindow failed." << std::endl;
+        return nullptr;
+    }
+
+    markGamescopeOverlay(window);
+    glfwMakeContextCurrent(window);
+    glfwSwapInterval(1);
+#ifdef GLFW_MOUSE_PASSTHROUGH
+    glfwSetWindowAttrib(window, GLFW_MOUSE_PASSTHROUGH, GLFW_TRUE);
+#endif
+
+    ImGui::CreateContext();
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    ImGui::StyleColorsDark();
+    ImGui_ImplGlfw_InitForOpenGL(window, false);
+    ImGui_ImplOpenGL3_Init("#version 130");
+    return window;
+}
+
+static void closeOverlayWindow(GLFWwindow *window) {
+    if (!window) return;
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+    glfwDestroyWindow(window);
+}
+
 int main(int argc, const char *argv[]) {
     const Settings settings = readSettings(argc, argv);
     const bool debug = std::getenv("MOTION_CUES_DEBUG") != nullptr;
@@ -611,38 +656,6 @@ int main(int argc, const char *argv[]) {
         return 1;
     }
 
-    const char *glslVersion = "#version 130";
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
-    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
-    glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, GLFW_TRUE);
-    glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
-    glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
-#ifdef GLFW_MOUSE_PASSTHROUGH
-    glfwWindowHint(GLFW_MOUSE_PASSTHROUGH, GLFW_TRUE);
-#endif
-
-    GLFWwindow *window = glfwCreateWindow(1280, 800, "Steam Deck Motion Cues", nullptr, nullptr);
-    if (!window) {
-        std::cerr << "glfwCreateWindow failed." << std::endl;
-        glfwTerminate();
-        return 1;
-    }
-
-    markGamescopeOverlay(window);
-    glfwMakeContextCurrent(window);
-    glfwSwapInterval(1);
-#ifdef GLFW_MOUSE_PASSTHROUGH
-    glfwSetWindowAttrib(window, GLFW_MOUSE_PASSTHROUGH, GLFW_TRUE);
-#endif
-
-    ImGui::CreateContext();
-    ImGuiIO &io = ImGui::GetIO();
-    io.IniFilename = nullptr;
-    ImGui::StyleColorsDark();
-    ImGui_ImplGlfw_InitForOpenGL(window, false);
-    ImGui_ImplOpenGL3_Init(glslVersion);
-
     HidMotionDriver input;
     if (settings.simulateMotion)
         std::cout << "Using simulated motion input." << std::endl;
@@ -654,6 +667,28 @@ int main(int argc, const char *argv[]) {
     bool invertEnabled = false;
     if (settings.invert && !invertActive)
         std::cerr << "Drawing colored dots instead of inverted ones." << std::endl;
+
+    GLFWwindow *window = nullptr;
+    if (!invertActive && !(window = openOverlayWindow())) {
+        glfwTerminate();
+        return 1;
+    }
+
+    // Each uniform update makes gamescope repaint, so values are sent only when they change.
+    int uniformSends = 0;
+    float sentFlow[4] = {NAN, NAN, NAN, NAN};
+    float sentGrid[4] = {NAN, NAN, NAN, NAN};
+    float sentScreen[2] = {NAN, NAN};
+    auto sendIfChanged = [&](const char *name, const float *value, float *sent, int count, const float *tolerance) {
+        bool changed = false;
+        for (int i = 0; i < count; ++i)
+            changed |= !(std::fabs(value[i] - sent[i]) < tolerance[i]);
+        if (!changed) return;
+        ++uniformSends;
+        reshade.setFloats(name, value, (size_t)count);
+        std::copy(value, value + count, sent);
+    };
+    auto nextTick = std::chrono::steady_clock::now();
 
     float flowVelX = 0.f;
     float flowVelY = 0.f;
@@ -667,7 +702,7 @@ int main(int argc, const char *argv[]) {
 
     constexpr float kPi = 3.14159265358979323846f;
 
-    while (!stopRequested && !glfwWindowShouldClose(window)) {
+    while (!stopRequested && !(window && glfwWindowShouldClose(window))) {
         if (watchStdin && lifetimePipeClosed()) break;
         glfwPollEvents();
         const double now = glfwGetTime();
@@ -690,12 +725,12 @@ int main(int argc, const char *argv[]) {
             glfwWaitEventsTimeout(0.016);
             continue;
         }
-        if (lastW == 0 || wx != lastX || wy != lastY) {
+        if (window && (lastW == 0 || wx != lastX || wy != lastY)) {
             glfwSetWindowPos(window, wx, wy);
             lastX = wx;
             lastY = wy;
         }
-        if (W != lastW || H != lastH) {
+        if (window && (W != lastW || H != lastH)) {
             glfwSetWindowSize(window, W, H);
             lastW = W;
             lastH = H;
@@ -724,14 +759,10 @@ int main(int argc, const char *argv[]) {
             std::cerr << "[motion-cues] lin=(" << pax << "," << pay << "," << (ok ? lin.z : 0.f)
                       << ") gravity=" << input.gravityMagnitude() << " response=" << response
                       << " flow=(" << flowVelX << "," << flowVelY << ")"
+                      << (invertActive ? " uniform sends=" + std::to_string(uniformSends) : std::string())
                       << (settings.simulateMotion ? " [simulated]" : ok ? "" : " [no device/stale]") << std::endl;
         }
 
-        ImGui_ImplGlfw_NewFrame();
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui::NewFrame();
-
-        ImDrawList *draw = ImGui::GetForegroundDrawList();
         const float cx = W * 0.5f;
         const float cy = H * 0.5f;
         const float shortest = (float)std::min(W, H);
@@ -760,16 +791,20 @@ int main(int argc, const char *argv[]) {
 
         if (invertActive) {
             // The effect draws the same field over the game frame, inverting what is under it.
-            const float flow[4] = {(float)flowOffX, (float)flowOffY, wavePhase, 1.0f};
+            const float flow[4] = {(float)flowOffX, (float)flowOffY, settings.wave ? wavePhase : 0.0f, 1.0f};
             const float grid[4] = {spacing, radius, 1.0f, settings.wave ? 1.0f : 0.0f};
-            const float color[4] = {settings.colorR, settings.colorG, settings.colorB, 1.0f};
             const float screen[2] = {(float)W, (float)H};
-            reshade.setFloats("mc_flow", flow, 4);
-            reshade.setFloats("mc_grid", grid, 4);
-            reshade.setFloats("mc_color", color, 4);
-            reshade.setFloats("mc_screen", screen, 2);
+            // Movement below 0.05 px is invisible; skipping it lets gamescope stop repainting
+            // for us while the dots are still.
+            static const float kFlowTolerance[4] = {0.05f, 0.05f, 0.002f, 0.5f};
+            static const float kGridTolerance[4] = {1e-3f, 1e-3f, 1e-3f, 0.5f};
+            static const float kScreenTolerance[2] = {0.5f, 0.5f};
+            sendIfChanged("mc_flow", flow, sentFlow, 4, kFlowTolerance);
+            sendIfChanged("mc_grid", grid, sentGrid, 4, kGridTolerance);
+            sendIfChanged("mc_screen", screen, sentScreen, 2, kScreenTolerance);
             if (!invertEnabled) {
-                // Enable only once the uniforms hold real values.
+                // Enable only once the uniforms hold real values. mc_color keeps the
+                // shader's default, which selects inversion.
                 reshade.enable();
                 invertEnabled = true;
             }
@@ -777,10 +812,29 @@ int main(int argc, const char *argv[]) {
                 std::cerr << "Lost the connection to gamescope; drawing colored dots instead." << std::endl;
                 reshade.stop();
                 invertActive = false;
+                if (!(window = openOverlayWindow())) break;
+                lastW = 0;
             }
         }
 
-        for (float gx = -spacing; !invertActive && gx <= W + spacing; gx += spacing) {
+        if (invertActive) {
+            // No window to pace the loop with vsync: tick at the display's refresh rate.
+            const GLFWvidmode *mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
+            const int hz = std::max(30, std::min(120, mode && mode->refreshRate > 0 ? mode->refreshRate : 60));
+            const auto period = std::chrono::nanoseconds(1000000000LL / hz);
+            nextTick += period;
+            const auto current = std::chrono::steady_clock::now();
+            if (nextTick < current) nextTick = current;
+            std::this_thread::sleep_until(nextTick);
+            continue;
+        }
+
+        ImGui_ImplGlfw_NewFrame();
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui::NewFrame();
+        ImDrawList *draw = ImGui::GetForegroundDrawList();
+
+        for (float gx = -spacing; gx <= W + spacing; gx += spacing) {
             const long absCol = (long)std::lround(gx / spacing) - wrapsX;
             for (float gy = -spacing; gy <= H + spacing; gy += spacing) {
                 const long absRow = (long)std::lround(gy / spacing) - wrapsY;
@@ -820,10 +874,7 @@ int main(int argc, const char *argv[]) {
     reshade.stop();
     if (!settings.simulateMotion)
         input.shutdown();
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    ImGui::DestroyContext();
-    glfwDestroyWindow(window);
+    closeOverlayWindow(window);
     glfwTerminate();
     return 0;
 }

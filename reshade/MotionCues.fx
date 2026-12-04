@@ -41,6 +41,27 @@ void MotionCuesVS(in uint id : SV_VertexID, out float4 position : SV_Position, o
     position = float4(texcoord * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
 }
 
+// Coverage of the dot at grid index `grid` for this pixel, with a one-pixel antialiased edge.
+float DotCoverage(float2 grid, float2 pixel, float2 wraps, float2 offset, float spacing, float radius, bool wave,
+                  float2 center, float2 eye)
+{
+    const float2 spot = grid * spacing + offset;
+    const float2 e = (spot - center) / eye;
+    const float mask = smoothstep(0.0, kFeather, e.x * e.x + abs(e.y) - 1.0);
+
+    float scale = 1.0;
+    if (wave)
+    {
+        const float2 absolute = grid - wraps;
+        const bool alternate = frac((absolute.x + absolute.y) * 0.5) > 0.25;
+        const float t = alternate ? 1.0 - mc_flow.z : mc_flow.z;
+        scale = lerp(kWaveScaleMin, kWaveScaleMax, smoothstep(0.0, 1.0, t));
+    }
+
+    const float r = radius * mask * scale;
+    return saturate(r + 0.5 - length(pixel - spot)) * mask;
+}
+
 float4 MotionCuesPS(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
 {
     float4 source = tex2D(BackBuffer, texcoord);
@@ -60,34 +81,33 @@ float4 MotionCuesPS(float4 position : SV_Position, float2 texcoord : TEXCOORD) :
     const float2 center = screen * 0.5;
     const float2 eye = float2(kEyeHalfW, kEyeHalfH) * screen;
 
+    // Largest drawn radius plus the antialiased edge.
+    const float reach = radius * (wave ? kWaveScaleMax : 1.0) + 0.5;
     float coverage = 0.0;
-    // A dot can be larger than half a cell at the largest size and wave peak.
-    [unroll] for (int i = -1; i <= 1; i++)
+    if (reach < spacing * 0.5)
     {
-        [unroll] for (int j = -1; j <= 1; j++)
+        // Dots cannot reach past half a cell, so only the nearest grid point can cover this
+        // pixel. Dots cover a few percent of the screen; every other pixel stops here.
+        const float2 d = abs(pixel - (cell * spacing + offset));
+        if (max(d.x, d.y) >= reach)
+            return source;
+        coverage = DotCoverage(cell, pixel, wraps, offset, spacing, radius, wave, center, eye);
+    }
+    else
+    {
+        // The largest sizes overlap neighboring cells.
+        [unroll] for (int i = -1; i <= 1; i++)
         {
-            const float2 grid = cell + float2(i, j);
-            const float2 spot = grid * spacing + offset;
-
-            const float2 e = (spot - center) / eye;
-            const float mask = smoothstep(0.0, kFeather, e.x * e.x + abs(e.y) - 1.0);
-
-            float scale = 1.0;
-            if (wave)
+            [unroll] for (int j = -1; j <= 1; j++)
             {
-                const float2 absolute = grid - wraps;
-                const bool alternate = frac((absolute.x + absolute.y) * 0.5) > 0.25;
-                const float t = alternate ? 1.0 - mc_flow.z : mc_flow.z;
-                scale = lerp(kWaveScaleMin, kWaveScaleMax, smoothstep(0.0, 1.0, t));
+                coverage = max(coverage, DotCoverage(cell + float2(i, j), pixel, wraps, offset, spacing, radius,
+                                                     wave, center, eye));
             }
-
-            const float r = radius * mask * scale;
-            // One-pixel antialiased edge.
-            const float edge = saturate(r + 0.5 - length(pixel - spot));
-            coverage = max(coverage, edge * mask);
         }
     }
 
+    if (coverage <= 0.0)
+        return source;
     const float3 target = mc_color.a > 0.5 ? 1.0 - source.rgb : mc_color.rgb;
     return float4(lerp(source.rgb, target, coverage * opacity), source.a);
 }
